@@ -23,8 +23,10 @@ pub enum CoError {
     TxPackerTimeout,
     /// Receive packet timeout.
     RxPackerTimeout,
-    /// Error from the socketcan crate.
-    SocketCan(socketcan::Error),
+    /// Error from the host-can crate.
+    HostCan(String),
+    /// Adapter error from host-can.
+    AdapterError(String),
     /// Frame error with a detailed message.
     FrameError(String),
     /// Interface error with a detailed message.
@@ -63,9 +65,15 @@ impl From<std::io::Error> for CoError {
     }
 }
 
-impl From<socketcan::Error> for CoError {
-    fn from(error: socketcan::Error) -> Self {
-        CoError::SocketCan(error)
+impl From<Box<host_can::adapter::AdapterError>> for CoError {
+    fn from(error: Box<host_can::adapter::AdapterError>) -> Self {
+        CoError::AdapterError(format!("{:?}", error))
+    }
+}
+
+impl From<Box<dyn std::error::Error>> for CoError {
+    fn from(error: Box<dyn std::error::Error>) -> Self {
+        CoError::HostCan(format!("{}", error))
     }
 }
 

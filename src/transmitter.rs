@@ -2,8 +2,11 @@ use crate::{
     error::CoError,
     interface::{CanOpenInfo, Connection},
     proto::CobId,
+    utils::map_interface_name,
 };
-use socketcan::{tokio::CanSocket, CanDataFrame, CanFrame, EmbeddedFrame, StandardId};
+use host_can::adapter::get_adapter;
+use host_can::frame::{CanFrame, Frame};
+use host_can::id::StandardId;
 use std::{sync::Arc, time::Duration};
 use tokio::{
     signal::ctrl_c,
@@ -60,7 +63,10 @@ impl Transmitter {
 
     /// Attempts to run the transmitter loop
     async fn try_run(&mut self) -> Result<(), CoError> {
-        let sock = CanSocket::open(&self.connection.lock().await.can_name.clone())?;
+        let connection = self.connection.lock().await.clone();
+        let mapped_name = map_interface_name(&connection.can_name);
+        // Use default bitrate of 500000 if not specified
+        let bitrate = connection.bitrate.unwrap_or(500000);
         self.info.lock().await.transmitter_socket = true;
         loop {
             if *self.close.lock().await {
@@ -73,15 +79,29 @@ impl Transmitter {
                 _ = ctrl_c() => return Err(CoError::Close),
             };
 
-            let Some(id) = StandardId::new(rx.cob_id) else {
+            // Validate COB ID is within standard ID range (11-bit, max 0x7FF)
+            if rx.cob_id > 0x7FF {
                 continue;
-            };
+            }
 
-            let id = socketcan::Id::Standard(id);
-            let frame = CanFrame::Data(CanDataFrame::new(id, &rx.data).ok_or(
-                CoError::FrameError(format!("Transmit frame create error: {rx:?}")),
-            )?);
-            sock.write_frame(frame).await?;
+            let standard_id = StandardId::new(rx.cob_id)
+                .ok_or_else(|| CoError::FrameError(format!("Invalid COB ID: {}", rx.cob_id)))?;
+            let frame = CanFrame::new(standard_id, &rx.data)
+                .ok_or_else(|| CoError::FrameError(format!("Transmit frame create error: {rx:?}")))?;
+            
+            // Create adapter fresh for each send operation to avoid Send issues
+            let mapped_name_clone = mapped_name.clone();
+            let bitrate_clone = bitrate;
+            let result = tokio::task::spawn_blocking(move || {
+                let adapter = get_adapter(&mapped_name_clone, bitrate_clone)
+                    .map_err(|e| format!("{}", e))?;
+                adapter.send(&frame)
+                    .map_err(|e| format!("{:?}", e))?;
+                Ok::<(), String>(())
+            })
+                .await
+                .map_err(|e| CoError::Io(std::io::Error::new(std::io::ErrorKind::Other, format!("Send task error: {e}"))))?;
+            result.map_err(|e| CoError::HostCan(e))?;
         }
     }
 

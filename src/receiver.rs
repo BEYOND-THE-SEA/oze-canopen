@@ -1,8 +1,8 @@
 use crate::interface::Connection;
 pub use crate::message::*;
-use crate::{error::CoError, interface::CanOpenInfo};
-use futures_util::stream::StreamExt;
-use socketcan::{tokio::CanSocket, CanFrame, EmbeddedFrame};
+use crate::{error::CoError, interface::CanOpenInfo, utils::map_interface_name};
+use host_can::adapter::get_adapter;
+use host_can::frame::Frame;
 use std::{sync::Arc, time::Duration};
 use tokio::sync::Notify;
 use tokio::{
@@ -87,25 +87,46 @@ impl Receiver {
     }
 
     async fn try_run(&mut self) -> Result<(), CoError> {
-        let mut sock = CanSocket::open(&self.connection.lock().await.can_name.clone())?;
+        let connection = self.connection.lock().await.clone();
+        let mapped_name = map_interface_name(&connection.can_name);
+        // Use default bitrate of 500000 if not specified
+        let bitrate = connection.bitrate.unwrap_or(500000);
         loop {
             if *self.close.lock().await {
                 return Ok(());
             }
 
-            let rcv = tokio::select! {
+            // Use spawn_blocking to receive frames (blocking operation)
+            // Use None timeout to block until a frame is received
+            // Create adapter fresh for each receive operation to avoid Send issues
+            let mapped_name_clone = mapped_name.clone();
+            let bitrate_clone = bitrate;
+            let frame_result = tokio::select! {
                 _ = ctrl_c() => return Err(CoError::Close),
                 _ = self.reconnect.notified() => return Err(CoError::Close),
-                Some(rcv) = sock.next() => {rcv}
+                result = tokio::task::spawn_blocking(move || -> Result<host_can::frame::CanFrame, String> {
+                    let adapter = get_adapter(&mapped_name_clone, bitrate_clone)
+                        .map_err(|e| format!("{}", e))?;
+                    adapter.recv(None)
+                        .map_err(|e| format!("{:?}", e))
+                }) => result,
             };
 
-            let CanFrame::Data(p) = rcv? else {
-                eprintln!("EEE not data");
-                continue;
+            let frame = match frame_result {
+                Ok(Ok(f)) => f,
+                Ok(Err(e)) => {
+                    eprintln!("Receive error: {:?}", e);
+                    return Err(CoError::HostCan(e));
+                }
+                Err(e) => {
+                    eprintln!("Task error: {:?}", e);
+                    return Err(CoError::Io(std::io::Error::new(std::io::ErrorKind::Other, format!("Receive task error: {e}"))));
+                }
             };
 
-            self.info.lock().await.rx_bits += p.dlc() * 8 + 46;
-            let Some(data) = RxMessage::from(p) else {
+            let data_len = frame.data().len();
+            self.info.lock().await.rx_bits += data_len * 8 + 46;
+            let Some(data) = RxMessage::from(frame) else {
                 eprintln!("EEE RX node data");
                 continue;
             };

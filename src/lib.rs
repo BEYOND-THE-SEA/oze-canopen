@@ -11,6 +11,7 @@ pub mod receiver;
 pub mod sdo_client;
 pub mod sync;
 pub mod transmitter;
+mod utils;
 
 pub use binrw::{binrw, BinRead, BinResult, BinWrite};
 pub use bitflags::bitflags;

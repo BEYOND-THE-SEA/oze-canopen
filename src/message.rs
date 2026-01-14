@@ -1,5 +1,5 @@
 use crate::proto::CobId;
-use socketcan::{CanDataFrame, EmbeddedFrame};
+use host_can::frame::{CanFrame, Frame};
 use tokio::time::Instant;
 
 /// Represents a node identifier in the CAN network.
@@ -23,9 +23,11 @@ pub enum RxMessageToStringFormat {
 /// # Examples
 ///
 /// ```
-/// use oze_canopen::{RxMessage, CanDataFrame, RxMessageToStringFormat};
+/// use oze_canopen::{RxMessage, RxMessageToStringFormat};
+/// use host_can::frame::CanFrame;
+/// use host_can::id::StandardId;
 ///
-/// let frame = CanDataFrame::new(0x123, &[0xDE, 0xAD, 0xBE, 0xEF]).unwrap();
+/// let frame = CanFrame::new(StandardId::new(0x123).unwrap(), &[0xDE, 0xAD, 0xBE, 0xEF]).unwrap();
 /// if let Some(rx_msg) = RxMessage::from(frame) {
 ///     println!("{}", rx_msg.data_to_string(RxMessageToStringFormat::Hex)); // Output: "DE AD BE EF"
 ///     println!("{}", rx_msg.cob_id_to_string()); // Output: "123"
@@ -64,7 +66,7 @@ pub(crate) fn u8_to_ascii_lossy(byte: u8) -> String {
 }
 
 impl RxMessage {
-    /// Creates an `RxMessage` from a `CanDataFrame`.
+    /// Creates an `RxMessage` from a `Frame`.
     ///
     /// # Arguments
     ///
@@ -77,17 +79,24 @@ impl RxMessage {
     /// # Examples
     ///
     /// ```
-    /// use oze_canopen::{RxMessage, CanDataFrame};
+/// use oze_canopen::RxMessage;
+/// use host_can::frame::CanFrame;
+/// use host_can::id::StandardId;
     ///
-    /// let frame = CanDataFrame::new(0x123, &[0xDE, 0xAD, 0xBE, 0xEF]).unwrap();
+    /// let frame = CanFrame::new(StandardId::new(0x123).unwrap(), &[0xDE, 0xAD, 0xBE, 0xEF]).unwrap();
     /// if let Some(rx_msg) = RxMessage::from(frame) {
     ///     println!("{:?}", rx_msg);
     /// }
     /// ```
-    pub fn from(frame: CanDataFrame) -> Option<Self> {
-        let socketcan::Id::Standard(id) = frame.id() else {
-            eprintln!("EEE");
-            return None;
+    pub fn from(frame: CanFrame) -> Option<Self> {
+        use host_can::id::Id;
+        // Only support standard IDs (11-bit, max 0x7FF)
+        let id = match frame.id() {
+            Id::Standard(id) => id.as_raw(),
+            Id::Extended(_) => {
+                eprintln!("EEE: Extended ID not supported");
+                return None;
+            }
         };
 
         let mut data = [0u8; 8];
@@ -96,7 +105,7 @@ impl RxMessage {
         data[..len].copy_from_slice(&frame_data[..len]);
         Some(RxMessage {
             timestamp: Instant::now(),
-            cob_id: id.as_raw(),
+            cob_id: id,
             data,
             dlc: frame.dlc(),
         })
@@ -115,9 +124,10 @@ impl RxMessage {
     /// # Examples
     ///
     /// ```
-    /// use oze_canopen::{RxMessage, CanDataFrame, RxMessageToStringFormat};
+    /// use oze_canopen::{RxMessage, RxMessageToStringFormat};
+    /// use host_can::Frame;
     ///
-    /// let frame = CanDataFrame::new(0x123, &[0xDE, 0xAD, 0xBE, 0xEF]).unwrap();
+    /// let frame = CanFrame::new(StandardId::new(0x123).unwrap(), &[0xDE, 0xAD, 0xBE, 0xEF]).unwrap();
     /// if let Some(rx_msg) = RxMessage::from(frame) {
     ///     let hex_str = rx_msg.data_to_string(RxMessageToStringFormat::Hex);
     ///     println!("{}", hex_str); // Output: "DE AD BE EF"
@@ -162,9 +172,11 @@ impl RxMessage {
     /// # Examples
     ///
     /// ```
-    /// use oze_canopen::{RxMessage, CanDataFrame};
+/// use oze_canopen::RxMessage;
+/// use host_can::frame::CanFrame;
+/// use host_can::id::StandardId;
     ///
-    /// let frame = CanDataFrame::new(0x123, &[0xDE, 0xAD, 0xBE, 0xEF]).unwrap();
+    /// let frame = CanFrame::new(StandardId::new(0x123).unwrap(), &[0xDE, 0xAD, 0xBE, 0xEF]).unwrap();
     /// if let Some(rx_msg) = RxMessage::from(frame) {
     ///     let cob_id_str = rx_msg.cob_id_to_string();
     ///     println!("{}", cob_id_str); // Output: "123"
